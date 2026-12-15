@@ -4,6 +4,7 @@
 //! it is alive with a loopback test.
 
 use core::arch::asm;
+use core::fmt;
 
 /// Base I/O address of COM1 on x86 PCs. Its registers live at offsets
 /// 0..=7 from this port.
@@ -81,6 +82,49 @@ pub fn write_str(text: &str) {
     }
 }
 
+/// Minimal `core::fmt::Write` sink over COM1, so panic/exception paths can
+/// use `write!`/`writeln!` without allocating.
+pub(crate) struct SerialWriter;
+
+impl fmt::Write for SerialWriter {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        write_str(s);
+        Ok(())
+    }
+}
+
+/// Writes `v` as `0xXXXXXXXX` (10 bytes) to COM1.
+///
+/// Reuses the pure `format_hex` helper from the VGA driver so both sinks
+/// share the same hex formatting and neither depends on `core::fmt` at the
+/// call site.
+///
+/// Kept for the panic/exception serial path; `#[allow(dead_code)]` because
+/// the dump currently formats through `core::fmt::Write` directly.
+#[allow(dead_code)]
+pub(crate) fn write_hex_u32(v: u32) {
+    let text = crate::kernel::drivers::vga::format_hex(v);
+    for &byte in &text {
+        write_byte(byte);
+    }
+}
+
+/// Formats `v` as 8 uppercase hexadecimal digits into `out` (must have length
+/// 8). Pure function — no I/O, no alloc — so it is testable on the host.
+///
+/// Kept for the panic/exception serial path; `#[allow(dead_code)]` because
+/// the dump currently formats through `core::fmt::Write` directly.
+#[allow(dead_code)]
+pub(crate) fn format_hex_into(v: u32, out: &mut [u8; 8]) {
+    let text = crate::kernel::drivers::vga::format_hex(v);
+    // text = [b'0', b'x', d0, d1, ..., d7]
+    let mut i = 0;
+    while i < 8 {
+        out[i] = text[2 + i];
+        i += 1;
+    }
+}
+
 /// Reports a fatal serial init failure and stops the CPU forever.
 fn serial_error() {
     crate::kernel::drivers::vga::clear_screen();
@@ -88,5 +132,38 @@ fn serial_error() {
     // hlt wakes on NMI; the loop halts again, like the panic handler.
     loop {
         unsafe { asm!("cli; hlt", options(nomem, nostack, preserves_flags)) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_hex_into_is_zero_padded() {
+        let mut out = [0u8; 8];
+        format_hex_into(0x0000_0000, &mut out);
+        assert_eq!(out, *b"00000000");
+    }
+
+    #[test]
+    fn format_hex_into_uses_uppercase() {
+        let mut out = [0u8; 8];
+        format_hex_into(0x00AB_CDEF, &mut out);
+        assert_eq!(out, *b"00ABCDEF");
+    }
+
+    #[test]
+    fn format_hex_into_preserves_leading_zeros() {
+        let mut out = [0u8; 8];
+        format_hex_into(0x00F0_000A, &mut out);
+        assert_eq!(out, *b"00F0000A");
+    }
+
+    #[test]
+    fn format_hex_into_all_ones() {
+        let mut out = [0u8; 8];
+        format_hex_into(0xFFFF_FFFF, &mut out);
+        assert_eq!(out, *b"FFFFFFFF");
     }
 }
