@@ -15,18 +15,47 @@ use core::arch::asm;
 #[cfg(not(test))]
 use core::panic::PanicInfo;
 
-/// No runtime: a panic just safely halts the CPU.
+/// No runtime: a panic prints a recognizable marker through serial (and VGA
+/// as fallback) before halting the CPU.
 ///
 /// Compiled only outside `cargo test`: on the test host `std` already provides
 /// the handler, and two `#[panic_handler]`s would be `duplicate lang item panic_impl`.
 #[cfg(not(test))]
 #[panic_handler]
-fn panic(_info: &PanicInfo) -> ! {
+fn panic(info: &PanicInfo) -> ! {
+    // Mask interrupts: a panic can be raised from any context, and we must not
+    // be re-entered by an interrupt while printing diagnostics.
+    unsafe { asm!("cli", options(nomem, nostack, preserves_flags)) };
+
+    // Serial first: it works without a framebuffer and is captured by CI.
+    serial_panic(info);
+
+    // VGA fallback so the panic remains visible without a serial console.
+    crate::kernel::drivers::vga::clear_screen();
+    crate::kernel::drivers::vga::putstr("PANIC - see serial");
+
     loop {
-        // SAFETY: `hlt` with interrupts potentially enabled is safe;
-        // if an NMI wakes up, the loop halts again. No memory access.
+        // SAFETY: `hlt` with interrupts masked is safe; if an NMI wakes up,
+        // the loop halts again. No memory access.
         unsafe { asm!("hlt", options(nomem, nostack, preserves_flags)) };
     }
+}
+
+/// Writes panic information to COM1 without allocating.
+///
+/// Uses `core::fmt::Write` over the serial port so `write!`/`writeln!` work
+/// in a `no_std` freestanding context.
+#[cfg(not(test))]
+fn serial_panic(info: &PanicInfo) {
+    use core::fmt::Write;
+    let mut w = crate::kernel::drivers::serial::SerialWriter;
+    let _ = writeln!(w, "[PANIC]");
+    if let Some(loc) = info.location() {
+        let _ = write!(w, "  at {}:{}:{}\r\n", loc.file(), loc.line(), loc.column());
+    }
+    let msg = info.message();
+    let _ = write!(w, "  {}\r\n", msg);
+    let _ = writeln!(w);
 }
 
 const BOOT_BUF_LEN: usize = 160;
