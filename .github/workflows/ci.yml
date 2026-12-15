@@ -55,17 +55,17 @@ jobs:
       - name: Build (cargo staticlib + NASM + ld)
         run: make
 
-      # Smoke test de boot: o kernel não imprime em serial (só VGA), então a
-      # verificação é "não crashou", validada em duas dimensões:
+      # Smoke test de boot: verifica que o kernel inicia, imprime o marcador
+      # de boot pela serial e fica vivo no loop hlt. Validado em três
+      # dimensões:
       #   1. exit == 124 — o timeout matou o QEMU com o kernel vivo no loop
       #      hlt. Com -no-reboot, um triple fault encerra o QEMU antes
       #      (exit != 124).
       #   2. exatamente 2 "CPU Reset" no log — são os dois resets de partida
       #      do QEMU/SeaBIOS (verificados localmente). Se o kernel entrar em
       #      loop de reboot, o contador cresce.
-      # Limitação conhecida: uma exceção em loop infinito (handler no-op
-      # retorna por iret) mantém o QEMU vivo — essa classe de regressão só é
-      # detectável quando o kernel emitir algo por serial.
+      #   3. serial.log contém "Yorunix boot OK (COM1)" e "[ OK ] kernel" —
+      #      prova que a serial funciona e o boot chegou ao fim.
       - name: QEMU boot smoke test
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq qemu-system-x86
@@ -74,14 +74,27 @@ jobs:
             -kernel build/kernel.bin \
             -display none \
             -no-reboot \
+            -serial file:serial.log \
             -d cpu_reset \
             -D qemu-reset.log
           code=$?
           set -e
           resets=$(grep -c 'CPU Reset' qemu-reset.log || true)
           echo "exit=$code resets=$resets"
+          echo "--- serial.log ---"
+          cat serial.log || true
+          echo "------------------"
           test "$code" -eq 124
           test "$resets" -eq 2
+          grep -q 'Yorunix boot OK (COM1)' serial.log
+          grep -q '\[ OK \] kernel' serial.log
+
+      - name: Upload serial log on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: serial-log
+          path: serial.log
 
       - name: Upload kernel artifact
         uses: actions/upload-artifact@v7
