@@ -63,7 +63,10 @@ fn hex_digits(v: u32) -> [u8; 8] {
 /// MMIO writer never depends on `copy_from_slice` (which can lower to a
 /// `memcpy` call provided by `kernel::support` — a recursion hazard with
 /// plain `ld` and no compiler-rt).
-fn format_hex(v: u32) -> [u8; 10] {
+///
+/// `pub(crate)` so other kernel modules (e.g. serial/exception dumps) can
+/// reuse the same hex formatting without allocating.
+pub(crate) fn format_hex(v: u32) -> [u8; 10] {
     let digits = hex_digits(v);
     let mut text = [b'0'; 10];
     text[0] = b'0';
